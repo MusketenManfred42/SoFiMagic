@@ -4,7 +4,7 @@ android {
     compileSdkVersion 10
 
     defaultConfig {
-        applicationId "com.github.pyzahl.sofimagic"
+        applicationId "com.github.pyzahl.sofimagic.probe"
         minSdkVersion 10
         targetSdkVersion 10
         versionCode 7
