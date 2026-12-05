@@ -6,6 +6,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.util.Pair;
 import android.view.KeyEvent;
 import android.widget.TextView;
 
@@ -43,6 +44,7 @@ public class ProbeActivity extends Activity {
     private final java.util.ArrayList<String> key = new java.util.ArrayList<String>();
     private String attempts = "";
     private boolean tried = false;
+    private final java.util.ArrayList<String> ends = new java.util.ArrayList<String>();
     private boolean methodDump = false;
 
     @Override
@@ -180,6 +182,7 @@ public class ProbeActivity extends Activity {
         }
 
         trySilentShutter();
+        walkShutter();
     }
 
     /** Schaltet testweise Silent-Methoden auf true, liest neu aus und stellt den Originalwert wieder her. */
@@ -253,6 +256,126 @@ public class ProbeActivity extends Activity {
         }
         if (!found) {
             line("Keine setXxxSilentXxx(boolean)-Methode im ParametersModifier gefunden.");
+        }
+    }
+
+    // ------------------------------------------------------------------ Phase 3
+
+    private String currentSpeed() {
+        try {
+            Camera.Parameters p = normal.getParameters();
+            return p.get("shutter-speed-nume") + "/" + p.get("shutter-speed-deno");
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private double ratio(String s) {
+        try {
+            String[] a = s.split("/");
+            return Double.parseDouble(a[0]) / Double.parseDouble(a[1]);
+        } catch (Throwable t) {
+            return Double.NaN;
+        }
+    }
+
+    private void step(String name) {
+        try {
+            invoke(cameraEx, name, new Class<?>[0]);
+        } catch (Throwable t) {
+            line("  " + name + " FEHLER: " + describe(t));
+        }
+        try {
+            Thread.sleep(200);
+        } catch (InterruptedException ignored) {
+        }
+    }
+
+    private boolean setSilent(boolean value) {
+        try {
+            Camera.Parameters p = normal.getParameters();
+            Object m = modifier(p);
+            m.getClass().getMethod("setSilentShutterMode", boolean.class).invoke(m, value);
+            normal.setParameters(p);
+            Object got = "?";
+            try {
+                Object now = modifier(normal.getParameters());
+                Method g = findGetter(now.getClass(), "SilentShutterMode");
+                if (g != null) got = g.invoke(now);
+            } catch (Throwable t) {
+                got = "nicht lesbar (" + describe(t) + ")";
+            }
+            line("Silent gesetzt auf " + value + ", Kamera meldet " + got);
+            return true;
+        } catch (Throwable t) {
+            line("Silent setzen FEHLER: " + describe(t));
+            return false;
+        }
+    }
+
+    /** Geht die Verschlusszeiten Schritt fuer Schritt Richtung "langsam" durch und geht danach zurueck. */
+    private void walk(String label) {
+        String start = currentSpeed();
+        line(label + " Start = " + start);
+        double r0 = ratio(start);
+        if (Double.isNaN(r0)) {
+            line(label + " Verschlusszeit nicht lesbar, Abbruch.");
+            return;
+        }
+        String slow = null, fast = null;
+        step("decrementShutterSpeed");
+        String a = currentSpeed();
+        if (ratio(a) != r0 && !Double.isNaN(ratio(a))) {
+            if (ratio(a) > r0) { slow = "decrementShutterSpeed"; fast = "incrementShutterSpeed"; }
+            else { slow = "incrementShutterSpeed"; fast = "decrementShutterSpeed"; }
+            step(ratio(a) > r0 ? "incrementShutterSpeed" : "decrementShutterSpeed");
+        } else {
+            step("incrementShutterSpeed");
+            String b = currentSpeed();
+            if (ratio(b) != r0 && !Double.isNaN(ratio(b))) {
+                if (ratio(b) > r0) { slow = "incrementShutterSpeed"; fast = "decrementShutterSpeed"; }
+                else { slow = "decrementShutterSpeed"; fast = "incrementShutterSpeed"; }
+                step(ratio(b) > r0 ? "decrementShutterSpeed" : "incrementShutterSpeed");
+            }
+        }
+        if (slow == null) {
+            line(label + " increment/decrement ohne Wirkung (evtl. ist eine laufende Vorschau noetig).");
+            return;
+        }
+        line(label + " Richtung langsam = " + slow + ", nach Pruefschritt zurueck bei " + currentSpeed());
+        String last = currentSpeed();
+        int count = 0, same = 0;
+        for (int i = 0; i < 90 && same < 3; i++) {
+            step(slow);
+            String cur = currentSpeed();
+            if (cur.equals(last)) {
+                same++;
+            } else {
+                same = 0;
+                count++;
+                line(label + " Schritt " + count + ": " + cur);
+                last = cur;
+            }
+        }
+        line(label + " ENDE nach " + count + " Schritten, letzter Wert = " + last);
+        for (int i = 0; i < count; i++) {
+            step(fast);
+        }
+        line(label + " zurueckgestellt auf " + currentSpeed() + " (Start war " + start + ")");
+    }
+
+    private void walkShutter() {
+        line("=== Phase 3: Verschlusszeiten-Lauf (Aufnahmemodus M noetig) ===");
+        try {
+            if (!setSilent(false)) return;
+            walk("[mechanisch]");
+            if (setSilent(true)) {
+                walk("[silent]");
+            }
+        } catch (Throwable t) {
+            line("Phase 3 FEHLER: " + describe(t));
+        } finally {
+            setSilent(false);
         }
     }
 
@@ -345,6 +468,10 @@ public class ProbeActivity extends Activity {
 
     private static String fmt(Object o) {
         if (o == null) return "null";
+        if (o instanceof Pair) {
+            Pair<?, ?> pr = (Pair<?, ?>) o;
+            return "(" + fmt(pr.first) + "," + fmt(pr.second) + ")";
+        }
         if (o.getClass().isArray()) {
             int n = Array.getLength(o);
             StringBuilder sb = new StringBuilder("[");
@@ -428,6 +555,7 @@ public class ProbeActivity extends Activity {
     private void line(String s) {
         lines++;
         mem.append(s).append('\n');
+        if (s.contains("ENDE nach") || s.contains("ohne Wirkung") || s.contains("Abbruch")) ends.add(s);
         String lower = s.toLowerCase(Locale.US);
         if (!methodDump && (lower.contains("shutterspeed") || lower.contains("silent") || lower.contains("fehler")
                 || lower.contains("!!"))) {
@@ -448,6 +576,10 @@ public class ProbeActivity extends Activity {
         sb.append("SoFiProbe fertig, ").append(lines).append(" Zeilen\nLog: ").append(logPath).append("\n")
                 .append(attempts).append("\n");
         int shown = 0;
+        for (String e : ends) {
+            sb.append(e).append('\n');
+            shown++;
+        }
         for (String k : key) {
             if (shown++ >= 14) break;
             sb.append(k).append('\n');
