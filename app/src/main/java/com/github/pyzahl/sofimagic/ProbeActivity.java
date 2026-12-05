@@ -58,8 +58,11 @@ public class ProbeActivity extends Activity {
     private int dIndex = 0;
     private int dWait = 0;
     private long startMs = 0;
-    private static final boolean[] DSILENT = {true, true, false};
-    private static final int[] DSECS = {3, 35, 3};
+    // Test 1: mechanisch, Kontrolle (muss Bild + onShutter liefern); Test 2: Silent, Kontrolle;
+    // Test 3: Silent + startDirectShutter + burstableTakePicture, 35 s halten
+    private static final boolean[] DSILENT = {false, true, true};
+    private static final int[] DSECS = {7, 7, 35};
+    private static final boolean[] DDIRECT = {false, false, true};
     private static final String[] ROOTS_DIRS = {"SOFIPROB", "SOFIMAGI"};
 
     @Override
@@ -403,7 +406,7 @@ public class ProbeActivity extends Activity {
             }, 500);
             return;
         }
-        dline("=== DIRECT-SHUTTER-TEST (Objektivdeckel drauf, M-Modus, Einzelbild) ===");
+        dline("=== DIRECT-SHUTTER-TEST v2 (Objektivdeckel drauf, M-Modus, Einzelbild) ===");
         openCamera();
         if (cameraEx == null || normal == null) {
             finishDirect();
@@ -446,10 +449,19 @@ public class ProbeActivity extends Activity {
         view.setText("Test " + (i + 1) + "/" + DSILENT.length + " silent=" + DSILENT[i] + " " + DSECS[i] + " s\nTaste = Abbruch");
         startMs = System.currentTimeMillis();
         try {
-            invoke(cameraEx, "startDirectShutter", new Class<?>[0]);
-            dline("startDirectShutter: ok");
+            invoke(cameraEx, "cancelTakePicture", new Class<?>[0]);
         } catch (Throwable t) {
-            dline("startDirectShutter FEHLER: " + describe(t));
+            dline("cancelTakePicture(vorher) FEHLER: " + describe(t));
+        }
+        try {
+            if (DDIRECT[i]) {
+                invoke(cameraEx, "startDirectShutter", new Class<?>[0]);
+                dline("startDirectShutter: ok");
+            }
+            invoke(cameraEx, "burstableTakePicture", new Class<?>[0]);
+            dline("burstableTakePicture: ok");
+        } catch (Throwable t) {
+            dline("Ausloesen FEHLER: " + describe(t));
             postDirect(new Runnable() {
                 public void run() {
                     directNext();
@@ -465,7 +477,21 @@ public class ProbeActivity extends Activity {
     }
 
     private void stopDirect() {
-        dline("stopDirectShutter nach " + (System.currentTimeMillis() - startMs) + " ms");
+        dline("Ende der Wartezeit nach " + (System.currentTimeMillis() - startMs) + " ms");
+        if (!DDIRECT[dIndex - 1]) {
+            try {
+                invoke(cameraEx, "cancelTakePicture", new Class<?>[0]);
+                dline("cancelTakePicture: ok");
+            } catch (Throwable t) {
+                dline("cancelTakePicture FEHLER: " + describe(t));
+            }
+            postDirect(new Runnable() {
+                public void run() {
+                    directNext();
+                }
+            }, 8000);
+            return;
+        }
         try {
             Method sm = null;
             for (Method m : cameraEx.getClass().getMethods()) {
@@ -485,6 +511,12 @@ public class ProbeActivity extends Activity {
             dline("stopDirectShutter FEHLER: " + describe(t));
         }
         dline("Verschlusszeit nachher " + currentSpeed());
+        try {
+            invoke(cameraEx, "cancelTakePicture", new Class<?>[0]);
+            dline("cancelTakePicture: ok");
+        } catch (Throwable t) {
+            dline("cancelTakePicture FEHLER: " + describe(t));
+        }
         postDirect(new Runnable() {
             public void run() {
                 directNext();
