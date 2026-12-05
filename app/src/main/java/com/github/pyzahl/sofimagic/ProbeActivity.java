@@ -8,13 +8,18 @@ import android.os.Environment;
 import android.os.Handler;
 import android.util.Pair;
 import android.view.KeyEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileWriter;
 import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Collection;
@@ -46,6 +51,16 @@ public class ProbeActivity extends Activity {
     private boolean tried = false;
     private final java.util.ArrayList<String> ends = new java.util.ArrayList<String>();
     private boolean methodDump = false;
+    private boolean directMode = false;
+    private SurfaceView surface;
+    private boolean surfaceReady = false;
+    private boolean closed = false;
+    private int dIndex = 0;
+    private int dWait = 0;
+    private long startMs = 0;
+    private static final boolean[] DSILENT = {true, true, false};
+    private static final int[] DSECS = {3, 35, 3};
+    private static final String[] ROOTS_DIRS = {"SOFIPROB", "SOFIMAGI"};
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -53,10 +68,36 @@ public class ProbeActivity extends Activity {
         view = new TextView(this);
         view.setTextSize(13);
         view.setPadding(16, 16, 16, 16);
-        setContentView(view);
+        directMode = findMarker();
+        if (directMode) {
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            surface = new SurfaceView(this);
+            try {
+                surface.getHolder().setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);
+            } catch (Throwable ignored) {
+            }
+            surface.getHolder().addCallback(new SurfaceHolder.Callback() {
+                public void surfaceCreated(SurfaceHolder h) {
+                    surfaceReady = true;
+                }
+
+                public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) {
+                }
+
+                public void surfaceDestroyed(SurfaceHolder h) {
+                    surfaceReady = false;
+                }
+            });
+            box.addView(surface, new LinearLayout.LayoutParams(320, 240));
+            box.addView(view, new LinearLayout.LayoutParams(-1, -1));
+            setContentView(box);
+        } else {
+            setContentView(view);
+        }
         try {
             openLog();
-            line("onCreate erreicht " + now());
+            line("onCreate erreicht " + now() + (directMode ? "  DIRECT-Modus" : ""));
         } catch (Throwable t) {
             attempts += "onCreate FEHLER: " + describe(t) + "\n";
         }
@@ -82,6 +123,20 @@ public class ProbeActivity extends Activity {
     }
 
     @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (directMode && cameraEx != null && !closed) {
+            try {
+                invoke(cameraEx, "cancelExposure", new Class<?>[0]);
+            } catch (Throwable ignored) {
+            }
+            setSilent(false);
+            closeCamera();
+            closeLog();
+        }
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         finish();
         return true;
@@ -93,6 +148,10 @@ public class ProbeActivity extends Activity {
         openLog();
         line("SoFiProbe gestartet " + now());
         line("Build.MODEL=" + Build.MODEL + "  SDK=" + Build.VERSION.SDK_INT);
+        if (directMode) {
+            runDirect();
+            return;
+        }
         try {
             openCamera();
             if (cameraEx != null) {
@@ -127,7 +186,8 @@ public class ProbeActivity extends Activity {
     }
 
     private void closeCamera() {
-        if (cameraEx != null) {
+        if (cameraEx != null && !closed) {
+            closed = true;
             try {
                 invoke(cameraEx, "release", new Class<?>[0]);
                 line("CameraEx.release: ok");
@@ -257,6 +317,196 @@ public class ProbeActivity extends Activity {
         if (!found) {
             line("Keine setXxxSilentXxx(boolean)-Methode im ParametersModifier gefunden.");
         }
+    }
+
+
+    // ------------------------------------------------------------------ Direct-Shutter-Test
+
+    private boolean findMarker() {
+        String[] roots = {Environment.getExternalStorageDirectory().getAbsolutePath(), "/storage/sdcard0",
+                "/mnt/sdcard", "/sdcard"};
+        for (String r : roots) {
+            for (String d : ROOTS_DIRS) {
+                try {
+                    if (new File(new File(r, d), "DIRECT.TXT").exists()) return true;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return false;
+    }
+
+    private void dline(String s) {
+        line("DIRECT " + s);
+    }
+
+    private void postDirect(final Runnable r, long ms) {
+        handler.postDelayed(new Runnable() {
+            public void run() {
+                try {
+                    r.run();
+                } catch (Throwable t) {
+                    dline("FEHLER im Ablauf: " + describe(t));
+                    finishDirect();
+                }
+            }
+        }, ms);
+    }
+
+    private Object proxyFor(Class<?> iface, final String label) {
+        return Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[]{iface}, new InvocationHandler() {
+            public Object invoke(Object proxy, Method m, Object[] args) {
+                long dt = System.currentTimeMillis() - startMs;
+                StringBuilder sb = new StringBuilder();
+                if (args != null) {
+                    for (Object a : args) sb.append(' ').append(a == null ? "null" : fmt(a));
+                }
+                dline("EVENT " + label + "." + m.getName() + sb + "  (+" + dt + " ms)");
+                Class<?> r = m.getReturnType();
+                if (r == boolean.class) return Boolean.FALSE;
+                if (r == int.class) return Integer.valueOf(0);
+                if (r == long.class) return Long.valueOf(0);
+                return null;
+            }
+        });
+    }
+
+    private void installListeners() {
+        String[] names = {"setExposureCompleteListener", "setStoreImageCompleteListener", "setShutterListener",
+                "setCaptureStatusListener"};
+        for (String n : names) {
+            boolean done = false;
+            for (Method m : cameraEx.getClass().getMethods()) {
+                if (!m.getName().equals(n) || m.getParameterTypes().length != 1) continue;
+                Class<?> t = m.getParameterTypes()[0];
+                if (!t.isInterface()) continue;
+                try {
+                    m.invoke(cameraEx, proxyFor(t, n.substring(3)));
+                    dline(n + ": ok (" + t.getName() + ")");
+                } catch (Throwable e) {
+                    dline(n + " FEHLER: " + describe(e));
+                }
+                done = true;
+                break;
+            }
+            if (!done) dline(n + ": nicht vorhanden");
+        }
+    }
+
+    void runDirect() {
+        if (!surfaceReady && dWait++ < 10) {
+            dline("warte auf Preview-Flaeche ...");
+            postDirect(new Runnable() {
+                public void run() {
+                    runDirect();
+                }
+            }, 500);
+            return;
+        }
+        dline("=== DIRECT-SHUTTER-TEST (Objektivdeckel drauf, M-Modus, Einzelbild) ===");
+        openCamera();
+        if (cameraEx == null || normal == null) {
+            finishDirect();
+            return;
+        }
+        installListeners();
+        try {
+            normal.setPreviewDisplay(surface.getHolder());
+            normal.startPreview();
+            dline("Preview gestartet");
+        } catch (Throwable t) {
+            dline("Preview FEHLER: " + describe(t));
+        }
+        Object m = modifier(normal.getParameters());
+        if (m != null) {
+            try {
+                dline("isDirectShutterSupported = " + fmt(invoke(m, "isDirectShutterSupported", new Class<?>[0])));
+            } catch (Throwable t) {
+                dline("isDirectShutterSupported FEHLER: " + describe(t));
+            }
+        }
+        view.setText("Direct-Test laeuft ...\nTaste = Abbruch");
+        dIndex = 0;
+        postDirect(new Runnable() {
+            public void run() {
+                directNext();
+            }
+        }, 2000);
+    }
+
+    private void directNext() {
+        if (dIndex >= DSILENT.length) {
+            finishDirect();
+            return;
+        }
+        final int i = dIndex++;
+        dline("--- Test " + (i + 1) + ": silent=" + DSILENT[i] + " Soll " + DSECS[i] + " s ---");
+        setSilent(DSILENT[i]);
+        dline("Verschlusszeit vorher " + currentSpeed());
+        view.setText("Test " + (i + 1) + "/" + DSILENT.length + " silent=" + DSILENT[i] + " " + DSECS[i] + " s\nTaste = Abbruch");
+        startMs = System.currentTimeMillis();
+        try {
+            invoke(cameraEx, "startDirectShutter", new Class<?>[0]);
+            dline("startDirectShutter: ok");
+        } catch (Throwable t) {
+            dline("startDirectShutter FEHLER: " + describe(t));
+            postDirect(new Runnable() {
+                public void run() {
+                    directNext();
+                }
+            }, 1000);
+            return;
+        }
+        postDirect(new Runnable() {
+            public void run() {
+                stopDirect();
+            }
+        }, DSECS[i] * 1000L);
+    }
+
+    private void stopDirect() {
+        dline("stopDirectShutter nach " + (System.currentTimeMillis() - startMs) + " ms");
+        try {
+            Method sm = null;
+            for (Method m : cameraEx.getClass().getMethods()) {
+                if (m.getName().equals("stopDirectShutter")) sm = m;
+            }
+            if (sm == null) {
+                dline("stopDirectShutter nicht vorhanden");
+            } else if (sm.getParameterTypes().length == 0) {
+                sm.invoke(cameraEx);
+                dline("stopDirectShutter(): ok");
+            } else {
+                Class<?> t = sm.getParameterTypes()[0];
+                sm.invoke(cameraEx, t.isInterface() ? proxyFor(t, "DirectShutterStopped") : null);
+                dline("stopDirectShutter(callback): ok");
+            }
+        } catch (Throwable t) {
+            dline("stopDirectShutter FEHLER: " + describe(t));
+        }
+        dline("Verschlusszeit nachher " + currentSpeed());
+        postDirect(new Runnable() {
+            public void run() {
+                directNext();
+            }
+        }, 10000);
+    }
+
+    private void finishDirect() {
+        setSilent(false);
+        try {
+            if (normal != null) normal.stopPreview();
+        } catch (Throwable ignored) {
+        }
+        closeCamera();
+        line("SoFiProbe Direct fertig " + now());
+        closeLog();
+        showSummary();
+        handler.postDelayed(new Runnable() {
+            public void run() {
+                finish();
+            }
+        }, 90000);
     }
 
     // ------------------------------------------------------------------ Phase 3
@@ -555,7 +805,8 @@ public class ProbeActivity extends Activity {
     private void line(String s) {
         lines++;
         mem.append(s).append('\n');
-        if (s.contains("ENDE nach") || s.contains("ohne Wirkung") || s.contains("Abbruch")) ends.add(s);
+        if (s.contains("ENDE nach") || s.contains("ohne Wirkung") || s.contains("Abbruch")
+                || (s.startsWith("DIRECT") && ends.size() < 24 && !s.contains("warte"))) ends.add(s);
         String lower = s.toLowerCase(Locale.US);
         if (!methodDump && (lower.contains("shutterspeed") || lower.contains("silent") || lower.contains("fehler")
                 || lower.contains("!!"))) {
