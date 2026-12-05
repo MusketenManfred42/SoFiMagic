@@ -39,15 +39,24 @@ public class ProbeActivity extends Activity {
     private boolean started = false;
     private Object cameraEx;
     private Camera normal;
+    private final StringBuilder mem = new StringBuilder();
+    private final java.util.ArrayList<String> key = new java.util.ArrayList<String>();
+    private String attempts = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         view = new TextView(this);
-        view.setTextSize(18);
-        view.setPadding(20, 20, 20, 20);
-        view.setText("SoFiProbe\n\nStartet gleich ...");
+        view.setTextSize(13);
+        view.setPadding(16, 16, 16, 16);
         setContentView(view);
+        try {
+            openLog();
+            line("onCreate erreicht " + now());
+        } catch (Throwable t) {
+            attempts += "onCreate FEHLER: " + describe(t) + "\n";
+        }
+        view.setText("SoFiProbe\n\nLog: " + logPath + "\n" + attempts + "\nStartet gleich ...");
     }
 
     @Override
@@ -57,7 +66,12 @@ public class ProbeActivity extends Activity {
             started = true;
             handler.postDelayed(new Runnable() {
                 public void run() {
-                    runProbe();
+                    try {
+                        runProbe();
+                    } catch (Throwable t) {
+                        view.setText("SoFiProbe ABSTURZ im Ablauf:\n" + describe(t) + "\n\nLog: " + logPath
+                                + "\n" + attempts);
+                    }
                 }
             }, 800);
         }
@@ -368,20 +382,27 @@ public class ProbeActivity extends Activity {
     }
 
     private void openLog() {
+        if (out != null) return;
         String[] roots = {
                 Environment.getExternalStorageDirectory().getAbsolutePath(),
                 "/storage/sdcard0",
-                "/mnt/sdcard"
+                "/mnt/sdcard",
+                "/sdcard"
         };
         for (String root : roots) {
             try {
                 File dir = new File(root, "SOFIPROBE");
-                if (!dir.exists() && !dir.mkdirs()) continue;
+                if (!dir.exists() && !dir.mkdirs()) {
+                    attempts += root + ": mkdir fehlgeschlagen\n";
+                    continue;
+                }
                 File f = new File(dir, "PROBE.TXT");
                 out = new FileWriter(f, true);
                 logPath = f.getAbsolutePath();
+                attempts += root + ": OK\n";
                 return;
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                attempts += root + ": " + describe(t) + "\n";
             }
         }
     }
@@ -397,6 +418,12 @@ public class ProbeActivity extends Activity {
 
     private void line(String s) {
         lines++;
+        mem.append(s).append('\n');
+        String lower = s.toLowerCase(Locale.US);
+        if (lower.contains("shutterspeed") || lower.contains("silent") || lower.contains("fehler")
+                || lower.contains("!!")) {
+            if (key.size() < 40) key.add(s.length() > 110 ? s.substring(0, 110) + "..." : s);
+        }
         if (out != null) {
             try {
                 out.write(s);
@@ -408,7 +435,15 @@ public class ProbeActivity extends Activity {
     }
 
     private void showSummary() {
-        view.setText("SoFiProbe fertig\n\n" + lines + " Zeilen geschrieben nach:\n" + logPath
-                + "\n\nBeliebige Taste beendet die App,\nsonst schliesst sie sich nach 90 s.");
+        StringBuilder sb = new StringBuilder();
+        sb.append("SoFiProbe fertig, ").append(lines).append(" Zeilen\nLog: ").append(logPath).append("\n")
+                .append(attempts).append("\n");
+        int shown = 0;
+        for (String k : key) {
+            if (shown++ >= 14) break;
+            sb.append(k).append('\n');
+        }
+        sb.append("\nTaste beendet, sonst Ende nach 90 s.");
+        view.setText(sb.toString());
     }
 }
