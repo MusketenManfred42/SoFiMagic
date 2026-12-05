@@ -42,6 +42,8 @@ public class ProbeActivity extends Activity {
     private final StringBuilder mem = new StringBuilder();
     private final java.util.ArrayList<String> key = new java.util.ArrayList<String>();
     private String attempts = "";
+    private boolean tried = false;
+    private boolean methodDump = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -295,6 +297,7 @@ public class ProbeActivity extends Activity {
     }
 
     private void dumpMethods(String label, Class<?> c) {
+        methodDump = true;
         line("--- Methoden " + label + " (" + c.getName() + ") ---");
         Method[] ms = c.getMethods();
         Arrays.sort(ms, new Comparator<Method>() {
@@ -315,6 +318,7 @@ public class ProbeActivity extends Activity {
             sb.append(')');
             line(sb.toString());
         }
+        methodDump = false;
     }
 
     private void dumpGetters(String label, Object o) {
@@ -382,27 +386,32 @@ public class ProbeActivity extends Activity {
     }
 
     private void openLog() {
-        if (out != null) return;
+        if (out != null || tried) return;
+        tried = true;
         String[] roots = {
                 Environment.getExternalStorageDirectory().getAbsolutePath(),
                 "/storage/sdcard0",
                 "/mnt/sdcard",
                 "/sdcard"
         };
+        // Ordnernamen mit hoechstens 8 Zeichen (wie SOFIMAGI, PMCADEMO); SOFIMAGI existiert bereits
+        String[] dirs = {"SOFIPROB", "SOFIMAGI"};
         for (String root : roots) {
-            try {
-                File dir = new File(root, "SOFIPROBE");
-                if (!dir.exists() && !dir.mkdirs()) {
-                    attempts += root + ": mkdir fehlgeschlagen\n";
-                    continue;
+            for (String d : dirs) {
+                try {
+                    File dir = new File(root, d);
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        attempts += root + "/" + d + ": mkdir fehlgeschlagen\n";
+                        continue;
+                    }
+                    File f = new File(dir, "PROBE.TXT");
+                    out = new FileWriter(f, true);
+                    logPath = f.getAbsolutePath();
+                    attempts += root + "/" + d + ": OK\n";
+                    return;
+                } catch (Throwable t) {
+                    attempts += root + "/" + d + ": " + describe(t) + "\n";
                 }
-                File f = new File(dir, "PROBE.TXT");
-                out = new FileWriter(f, true);
-                logPath = f.getAbsolutePath();
-                attempts += root + ": OK\n";
-                return;
-            } catch (Throwable t) {
-                attempts += root + ": " + describe(t) + "\n";
             }
         }
     }
@@ -420,8 +429,8 @@ public class ProbeActivity extends Activity {
         lines++;
         mem.append(s).append('\n');
         String lower = s.toLowerCase(Locale.US);
-        if (lower.contains("shutterspeed") || lower.contains("silent") || lower.contains("fehler")
-                || lower.contains("!!")) {
+        if (!methodDump && (lower.contains("shutterspeed") || lower.contains("silent") || lower.contains("fehler")
+                || lower.contains("!!"))) {
             if (key.size() < 40) key.add(s.length() > 110 ? s.substring(0, 110) + "..." : s);
         }
         if (out != null) {
