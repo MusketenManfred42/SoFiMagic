@@ -10,15 +10,19 @@
 
     <application
         android:icon="@drawable/icon"
-        android:label="@string/app_name">
+        android:label="SoFiProbe">
         <activity
-            android:name="com.github.pyzahl.sofimagic.SettingsActivity"
+            android:name="com.github.pyzahl.sofimagic.ProbeActivity"
+            android:label="SoFiProbe"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name="com.github.pyzahl.sofimagic.SettingsActivity"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"></activity>
         <activity
             android:name="com.github.pyzahl.sofimagic.ShootActivity"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"></activity>
